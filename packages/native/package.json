@@ -1,0 +1,54 @@
+{
+  "name": "@wx-vue/native",
+  "version": "0.1.0",
+  "description": "Rust template compiler for wx-vue",
+  "license": "MIT",
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "type": "commonjs",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "artifacts": "node ../../scripts/native-artifacts.mjs",
+    "build": "napi build --platform --release",
+    "npm:create": "napi create-npm-dirs --npm-dir npm",
+    "test": "cargo test -p wx-vue-native"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.7.3"
+  },
+  "optionalDependencies": {
+    "@wx-vue/native-darwin-arm64": "0.1.0",
+    "@wx-vue/native-darwin-x64": "0.1.0",
+    "@wx-vue/native-linux-arm64-gnu": "0.1.0",
+    "@wx-vue/native-linux-x64-gnu": "0.1.0",
+    "@wx-vue/native-win32-arm64-msvc": "0.1.0",
+    "@wx-vue/native-win32-x64-msvc": "0.1.0"
+  },
+  "napi": {
+    "binaryName": "wx_vue_native",
+    "targets": [
+      "x86_64-pc-windows-msvc",
+      "aarch64-pc-windows-msvc",
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu"
+    ]
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

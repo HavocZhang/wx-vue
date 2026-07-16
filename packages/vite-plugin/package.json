@@ -1,0 +1,42 @@
+{
+  "name": "@wx-vue/vite-plugin",
+  "version": "0.1.0",
+  "description": "Vite+ compiler plugin for Vue-powered native WeChat Mini Programs",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@vue/compiler-core": "3.5.40",
+    "@vue/compiler-sfc": "3.5.40",
+    "@wx-vue/native": "0.1.0",
+    "@wx-vue/runtime": "0.1.0",
+    "postcss": "^8.5.19",
+    "postcss-modules": "^6.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.1",
+    "typescript": "^6.0.2",
+    "vite-plus": "0.2.4"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

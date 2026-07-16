@@ -1,0 +1,25 @@
+{
+  "name": "@wx-vue/native-linux-x64-gnu",
+  "version": "0.1.0",
+  "description": "Rust template compiler for wx-vue",
+  "license": "MIT",
+  "files": [
+    "wx_vue_native.linux-x64-gnu.node"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "main": "wx_vue_native.linux-x64-gnu.node",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

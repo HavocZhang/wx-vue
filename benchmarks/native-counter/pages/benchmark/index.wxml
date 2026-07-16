@@ -1,0 +1,5 @@
+<view class="benchmark-page">
+  <text>{{count}}</text>
+  <text>{{doubled}}</text>
+  <button bindtap="increment">+1</button>
+</view>

@@ -1,0 +1,24 @@
+{
+  "name": "create-wx-vue",
+  "version": "0.1.0",
+  "description": "Create a Vue-powered native WeChat Mini Program with Vite+",
+  "license": "MIT",
+  "bin": {
+    "create-wx-vue": "./bin/create-wx-vue.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "template"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

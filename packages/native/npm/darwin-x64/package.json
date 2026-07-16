@@ -1,0 +1,22 @@
+{
+  "name": "@wx-vue/native-darwin-x64",
+  "version": "0.1.0",
+  "description": "Rust template compiler for wx-vue",
+  "license": "MIT",
+  "files": [
+    "wx_vue_native.darwin-x64.node"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "main": "wx_vue_native.darwin-x64.node",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

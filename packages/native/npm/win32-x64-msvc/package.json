@@ -1,0 +1,22 @@
+{
+  "name": "@wx-vue/native-win32-x64-msvc",
+  "version": "0.1.0",
+  "description": "Rust template compiler for wx-vue",
+  "license": "MIT",
+  "files": [
+    "wx_vue_native.win32-x64-msvc.node"
+  ],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "main": "wx_vue_native.win32-x64-msvc.node",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

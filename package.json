@@ -1,0 +1,47 @@
+{
+  "name": "wx-vue",
+  "version": "0.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "dev": "vp build --watch",
+    "native:build": "vp run @wx-vue/native#build",
+    "native:test": "vp run @wx-vue/native#test",
+    "release:build": "vp run @wx-vue/runtime#build && vp run @wx-vue/wechat#build && vp run @wx-vue/vite-plugin#build && vp run native:build && vp run @wx-vue/native#artifacts",
+    "release:verify": "node scripts/release-verify.mjs",
+    "scaffold:test": "node --test packages/create-wx-vue/tests/create.node.mjs",
+    "scaffold:smoke": "node scripts/scaffold-smoke.mjs",
+    "smoke:build": "node scripts/smoke-build.mjs",
+    "wx:preview": "vp build && node scripts/wechat-cli.mjs preview",
+    "wx:upload": "vp build && node scripts/wechat-cli.mjs upload",
+    "benchmark": "vp build && node scripts/benchmark.mjs",
+    "ready": "vp run native:build && vp check && vp test --run && vp run scaffold:test && vp run native:test && vp build && vp run smoke:build"
+  },
+  "dependencies": {
+    "@wx-vue/wechat": "0.1.0",
+    "pinia": "4.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.1",
+    "@wx-vue/vite-plugin": "0.1.0",
+    "typescript": "^6.0.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@0.2.4",
+    "vite-plus": "0.2.4"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@0.2.4"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": "12.0.1",
+      "onFail": "download"
+    }
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

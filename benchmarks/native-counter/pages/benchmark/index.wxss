@@ -1,0 +1,5 @@
+.benchmark-page {
+  display: flex;
+  gap: 16rpx;
+  flex-direction: column;
+}
