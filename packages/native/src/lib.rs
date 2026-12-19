@@ -1,6 +1,6 @@
 mod expression;
 
-use expression::{analyze_expression, compile_class_binding, compile_style_binding};
+use expression::{compile_class_binding, compile_expression, compile_style_binding};
 use napi::{Error, Result};
 use napi_derive::napi;
 use serde::{Deserialize, Serialize};
@@ -192,9 +192,9 @@ impl WechatCodegen {
                 }
             }
             FrontendNode::Interpolation { expression, .. } => {
-                self.add_expression_bindings(expression)?;
+                let compiled = self.compile_expression_bindings(expression)?;
                 output.push_str("{{");
-                output.push_str(expression);
+                output.push_str(&compiled.value);
                 output.push_str("}}");
             }
             FrontendNode::Element {
@@ -339,8 +339,8 @@ impl WechatCodegen {
                     let expression = expression
                         .as_deref()
                         .ok_or_else(|| "v-show requires an expression".to_string())?;
-                    self.add_expression_bindings(expression)?;
-                    show_expression = Some(expression.to_string());
+                    let compiled = self.compile_expression_bindings(expression)?;
+                    show_expression = Some(compiled.operand_value());
                 }
                 _ => self.emit_prop(tag, prop, output)?,
             }
@@ -493,12 +493,12 @@ impl WechatCodegen {
                 let expression = expression
                     .as_deref()
                     .ok_or_else(|| format!("v-bind:{argument} requires an expression"))?;
-                self.add_expression_bindings(expression)?;
+                let compiled = self.compile_expression_bindings(expression)?;
 
                 output.push(' ');
                 output.push_str(argument);
                 output.push_str("=\"{{");
-                output.push_str(expression);
+                output.push_str(&compiled.value);
                 output.push_str("}}\"");
             }
             FrontendProp::Directive {
@@ -507,13 +507,13 @@ impl WechatCodegen {
                 let expression = expression
                     .as_deref()
                     .ok_or_else(|| format!("v-{name} requires an expression"))?;
-                self.add_expression_bindings(expression)?;
+                let compiled = self.compile_expression_bindings(expression)?;
                 let directive = if name == "if" { "wx:if" } else { "wx:elif" };
 
                 output.push(' ');
                 output.push_str(directive);
                 output.push_str("=\"{{");
-                output.push_str(expression);
+                output.push_str(&compiled.value);
                 output.push_str("}}\"");
             }
             FrontendProp::Directive { name, .. } if name == "else" => {
@@ -619,11 +619,15 @@ impl WechatCodegen {
         }
     }
 
-    fn add_expression_bindings(&mut self, expression: &str) -> std::result::Result<(), String> {
-        for dependency in analyze_expression(expression)? {
-            self.add_binding(&dependency);
+    fn compile_expression_bindings(
+        &mut self,
+        expression: &str,
+    ) -> std::result::Result<expression::CompiledExpression, String> {
+        let compiled = compile_expression(expression)?;
+        for dependency in &compiled.dependencies {
+            self.add_binding(dependency);
         }
-        Ok(())
+        Ok(compiled)
     }
 
     fn is_local_path(&self, expression: &str) -> bool {
@@ -1139,6 +1143,71 @@ mod tests {
         assert_eq!(
             compile(input).unwrap_err(),
             "event tap only supports the .stop and .capture modifiers"
+        );
+    }
+
+    const USER_CHAIN: &str = "((user === null || user === undefined) ? undefined : \
+        ((user.profile === null || user.profile === undefined) ? undefined : user.profile.name))";
+
+    #[test]
+    fn lowers_optional_chain_and_nullish_in_interpolations() {
+        // Regression for the bug report:
+        // <view>{{ user?.profile?.name ?? '匿名' }}</view>
+        let input = r#"{
+          "root":{"children":[{
+            "kind":"element","tag":"view","props":[],"children":[
+              {"kind":"interpolation","expression":"user?.profile?.name ?? '匿名'",
+               "loc":{"start":{"line":2,"column":7}}}
+            ]
+          }]},
+          "styles":[]
+        }"#;
+
+        let output: serde_json::Value = serde_json::from_str(&compile(input).unwrap()).unwrap();
+        let expected = format!(
+            "<view>{{{{(({USER_CHAIN} === null || {USER_CHAIN} === undefined) ? '匿名' : {USER_CHAIN})}}}}</view>"
+        );
+        assert_eq!(output["wxml"], expected);
+        assert_eq!(output["bindings"], serde_json::json!(["user.profile.name"]));
+    }
+
+    #[test]
+    fn lowers_new_operators_in_if_bind_show_class_and_style() {
+        let input = r#"{
+          "root":{"children":[{
+            "kind":"element","tag":"view","props":[
+              {"kind":"directive","name":"if","expression":"user ?? fallback","modifiers":[]},
+              {"kind":"directive","name":"bind","argument":"title","expression":"user?.name","modifiers":[]},
+              {"kind":"directive","name":"show","expression":"user?.profile?.name","modifiers":[]},
+              {"kind":"directive","name":"bind","argument":"class","expression":"{ vip: user?.vip }","modifiers":[]},
+              {"kind":"directive","name":"bind","argument":"style","expression":"{ color: theme?.color ?? 'red' }","modifiers":[]}
+            ],"children":[]
+          }]},
+          "styles":[]
+        }"#;
+
+        let output: serde_json::Value = serde_json::from_str(&compile(input).unwrap()).unwrap();
+        let user_guard = "((user === null || user === undefined) ? undefined : user.name)";
+        let vip_guard = "((user === null || user === undefined) ? undefined : user.vip)";
+        let theme_guard = "((theme === null || theme === undefined) ? undefined : theme.color)";
+        let expected = format!(
+            "<view wx:if=\"{{{{((user === null || user === undefined) ? fallback : user)}}}}\" \
+             title=\"{{{{{user_guard}}}}}\" \
+             class=\"{{{{{vip_guard} ? 'vip' : ''}}}}\" \
+             style=\"color: {{{{(({theme_guard} === null || {theme_guard} === undefined) ? 'red' : {theme_guard})}}}}; \
+             {{{{{USER_CHAIN} ? '' : 'display: none;'}}}}\"></view>"
+        );
+        assert_eq!(output["wxml"], expected);
+        assert_eq!(
+            output["bindings"],
+            serde_json::json!([
+                "user",
+                "fallback",
+                "user.name",
+                "user.profile.name",
+                "user.vip",
+                "theme.color"
+            ])
         );
     }
 }
