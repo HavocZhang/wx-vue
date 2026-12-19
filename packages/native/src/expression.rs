@@ -1,12 +1,19 @@
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Path(String),
-    Literal,
+    Literal(String),
     Operator(String),
     LeftParen,
     RightParen,
     Question,
     Colon,
+    OptionalChain,
+}
+
+struct SpannedToken {
+    token: Token,
+    start: usize,
+    end: usize,
 }
 
 pub struct DynamicBinding {
@@ -14,29 +21,52 @@ pub struct DynamicBinding {
     pub dependencies: Vec<String>,
 }
 
-pub fn analyze_expression(expression: &str) -> Result<Vec<String>, String> {
-    let tokens = tokenize(expression)?;
+pub struct CompiledExpression {
+    pub value: String,
+    pub dependencies: Vec<String>,
+    /// Whether `value` can be embedded as an operand (for example as the
+    /// condition of a ternary) without wrapping it in parentheses.
+    pub atomic: bool,
+}
+
+impl CompiledExpression {
+    pub fn operand_value(&self) -> String {
+        embed(self.value.clone(), self.atomic)
+    }
+}
+
+const NULLISH_MIX_ERROR: &str = "cannot mix ?? with || or && without parentheses";
+
+pub fn compile_expression(expression: &str) -> Result<CompiledExpression, String> {
+    let source: Vec<char> = expression.trim().chars().collect();
+    let tokens = tokenize(&source)?;
     let mut parser = Parser {
         tokens,
         position: 0,
         dependencies: Vec::new(),
     };
-    parser.parse_conditional()?;
+    let expr = parser.parse_conditional()?;
     if parser.position != parser.tokens.len() {
         return Err(format!(
             "unexpected token in template expression {:?}",
-            parser.tokens[parser.position]
+            parser.tokens[parser.position].token
         ));
     }
-    Ok(parser.dependencies)
+    let (value, atomic) = lower(&expr, &source);
+    Ok(CompiledExpression {
+        value,
+        dependencies: parser.dependencies,
+        atomic,
+    })
 }
 
 pub fn compile_class_binding(expression: &str) -> Result<DynamicBinding, String> {
     let expression = expression.trim();
     if !expression.starts_with('{') {
+        let compiled = compile_expression(expression)?;
         return Ok(DynamicBinding {
-            value: format!("{{{{{expression}}}}}"),
-            dependencies: analyze_expression(expression)?,
+            value: format!("{{{{{}}}}}", compiled.value),
+            dependencies: compiled.dependencies,
         });
     }
     if !expression.ends_with('}') {
@@ -57,7 +87,9 @@ pub fn compile_class_binding(expression: &str) -> Result<DynamicBinding, String>
         {
             return Err(format!("{class_name:?} is not a valid dynamic class name"));
         }
-        merge_dependencies(&mut dependencies, analyze_expression(condition)?);
+        let compiled = compile_expression(condition)?;
+        let condition = compiled.operand_value();
+        merge_dependencies(&mut dependencies, compiled.dependencies);
         fragments.push(format!("{{{{{condition} ? '{class_name}' : ''}}}}"));
     }
 
@@ -70,9 +102,10 @@ pub fn compile_class_binding(expression: &str) -> Result<DynamicBinding, String>
 pub fn compile_style_binding(expression: &str) -> Result<DynamicBinding, String> {
     let expression = expression.trim();
     if !expression.starts_with('{') {
+        let compiled = compile_expression(expression)?;
         return Ok(DynamicBinding {
-            value: format!("{{{{{expression}}}}}"),
-            dependencies: analyze_expression(expression)?,
+            value: format!("{{{{{}}}}}", compiled.value),
+            dependencies: compiled.dependencies,
         });
     }
     if !expression.ends_with('}') {
@@ -95,8 +128,9 @@ pub fn compile_style_binding(expression: &str) -> Result<DynamicBinding, String>
                 "{property:?} is not a valid dynamic style property"
             ));
         }
-        merge_dependencies(&mut dependencies, analyze_expression(value)?);
-        fragments.push(format!("{property}: {{{{{value}}}}};"));
+        let compiled = compile_expression(value)?;
+        merge_dependencies(&mut dependencies, compiled.dependencies);
+        fragments.push(format!("{property}: {{{{{}}}}};", compiled.value));
     }
 
     Ok(DynamicBinding {
@@ -113,8 +147,7 @@ fn merge_dependencies(target: &mut Vec<String>, source: Vec<String>) {
     }
 }
 
-fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
-    let characters: Vec<char> = expression.chars().collect();
+fn tokenize(characters: &[char]) -> Result<Vec<SpannedToken>, String> {
     let mut tokens = Vec::new();
     let mut index = 0;
 
@@ -126,6 +159,7 @@ fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
         }
         if matches!(character, '\'' | '"') {
             let quote = character;
+            let start = index;
             index += 1;
             let mut escaped = false;
             let mut closed = false;
@@ -144,10 +178,19 @@ fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
             if !closed {
                 return Err("unterminated string in template expression".to_string());
             }
-            tokens.push(Token::Literal);
+            tokens.push(SpannedToken {
+                token: Token::Literal(characters[start..index].iter().collect()),
+                start,
+                end: index,
+            });
             continue;
         }
-        if character.is_ascii_digit() {
+        if character.is_ascii_digit()
+            || (character == '.'
+                && characters
+                    .get(index + 1)
+                    .is_some_and(|next| next.is_ascii_digit()))
+        {
             let start = index;
             index += 1;
             while index < characters.len()
@@ -159,7 +202,11 @@ fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
             if value.parse::<f64>().is_err() {
                 return Err(format!("invalid number {value:?} in template expression"));
             }
-            tokens.push(Token::Literal);
+            tokens.push(SpannedToken {
+                token: Token::Literal(value),
+                start,
+                end: index,
+            });
             continue;
         }
         if is_identifier_start(character) {
@@ -172,24 +219,49 @@ fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
             }
             let value: String = characters[start..index].iter().collect();
             validate_path(&value)?;
-            if matches!(value.as_str(), "true" | "false" | "null" | "undefined") {
-                tokens.push(Token::Literal);
+            let token = if matches!(value.as_str(), "true" | "false" | "null" | "undefined") {
+                Token::Literal(value)
             } else {
-                tokens.push(Token::Path(value));
-            }
+                Token::Path(value)
+            };
+            tokens.push(SpannedToken {
+                token,
+                start,
+                end: index,
+            });
+            continue;
+        }
+        // Optional chaining: `?.` only when followed by an identifier start,
+        // so `a ? .5 : 1` stays a ternary with a decimal literal (as in JS).
+        if character == '?'
+            && characters.get(index + 1) == Some(&'.')
+            && characters
+                .get(index + 2)
+                .is_some_and(|next| is_identifier_start(*next))
+        {
+            tokens.push(SpannedToken {
+                token: Token::OptionalChain,
+                start: index,
+                end: index + 2,
+            });
+            index += 2;
             continue;
         }
 
         let remaining: String = characters[index..].iter().take(3).collect();
-        let operator = ["===", "!==", "==", "!=", "<=", ">=", "&&", "||"]
+        let operator = ["===", "!==", "==", "!=", "<=", ">=", "&&", "||", "??"]
             .into_iter()
             .find(|operator| remaining.starts_with(operator));
         if let Some(operator) = operator {
-            tokens.push(Token::Operator(operator.to_string()));
+            tokens.push(SpannedToken {
+                token: Token::Operator(operator.to_string()),
+                start: index,
+                end: index + operator.chars().count(),
+            });
             index += operator.chars().count();
             continue;
         }
-        tokens.push(match character {
+        let token = match character {
             '+' | '-' | '*' | '/' | '%' | '!' | '<' | '>' => Token::Operator(character.to_string()),
             '(' => Token::LeftParen,
             ')' => Token::RightParen,
@@ -200,6 +272,11 @@ fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
                     "unsupported character {character:?} in template expression"
                 ));
             }
+        };
+        tokens.push(SpannedToken {
+            token,
+            start: index,
+            end: index + 1,
         });
         index += 1;
     }
@@ -210,105 +287,258 @@ fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
     Ok(tokens)
 }
 
+enum ExprKind {
+    Path(String),
+    Literal(String),
+    Unary(String, Box<Expr>),
+    Binary(String, Box<Expr>, Box<Expr>),
+    Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// A property path containing `?.` accesses. `guards` holds the plain
+    /// dot-path prefix before each optional access, in source order.
+    OptionalPath {
+        path: String,
+        guards: Vec<String>,
+    },
+}
+
+struct Expr {
+    kind: ExprKind,
+    start: usize,
+    end: usize,
+    parenthesized: bool,
+}
+
 struct Parser {
-    tokens: Vec<Token>,
+    tokens: Vec<SpannedToken>,
     position: usize,
     dependencies: Vec<String>,
 }
 
 impl Parser {
-    fn parse_conditional(&mut self) -> Result<(), String> {
-        self.parse_logical_or()?;
+    fn peek_token(&self) -> Option<&Token> {
+        self.tokens.get(self.position).map(|spanned| &spanned.token)
+    }
+
+    fn peek_operator(&self, expected: &str) -> bool {
+        matches!(self.peek_token(), Some(Token::Operator(operator)) if operator == expected)
+    }
+
+    fn last_end(&self) -> usize {
+        self.tokens[self.position - 1].end
+    }
+
+    fn add_dependency(&mut self, path: &str) {
+        if !self
+            .dependencies
+            .iter()
+            .any(|dependency| dependency == path)
+        {
+            self.dependencies.push(path.to_string());
+        }
+    }
+
+    fn parse_conditional(&mut self) -> Result<Expr, String> {
+        let condition = self.parse_nullish_or()?;
         if self.consume(&Token::Question) {
-            self.parse_conditional()?;
+            let then_branch = self.parse_conditional()?;
             self.expect(Token::Colon)?;
-            self.parse_conditional()?;
+            let else_branch = self.parse_conditional()?;
+            let start = condition.start;
+            let end = else_branch.end;
+            Ok(Expr {
+                kind: ExprKind::Conditional(
+                    Box::new(condition),
+                    Box::new(then_branch),
+                    Box::new(else_branch),
+                ),
+                start,
+                end,
+                parenthesized: false,
+            })
+        } else {
+            Ok(condition)
         }
-        Ok(())
     }
 
-    fn parse_logical_or(&mut self) -> Result<(), String> {
-        self.parse_logical_and()?;
-        while self.consume_operator(&["||"]) {
-            self.parse_logical_and()?;
+    /// `??` binds tighter than `||` and looser than `&&`, and like JavaScript
+    /// it cannot be mixed with `||` or `&&` without parentheses.
+    fn parse_nullish_or(&mut self) -> Result<Expr, String> {
+        let (mut left, used_and) = self.parse_logical_and()?;
+        if self.peek_operator("??") {
+            if used_and {
+                return Err(NULLISH_MIX_ERROR.to_string());
+            }
+            while self.consume_operator(&["??"]) {
+                let right = self.parse_equality()?;
+                left = binary("??", left, right);
+            }
+            if self.peek_operator("||") || self.peek_operator("&&") {
+                return Err(NULLISH_MIX_ERROR.to_string());
+            }
+        } else {
+            while self.consume_operator(&["||"]) {
+                let (right, _) = self.parse_logical_and()?;
+                left = binary("||", left, right);
+                if self.peek_operator("??") {
+                    return Err(NULLISH_MIX_ERROR.to_string());
+                }
+            }
         }
-        Ok(())
+        Ok(left)
     }
 
-    fn parse_logical_and(&mut self) -> Result<(), String> {
-        self.parse_equality()?;
+    fn parse_logical_and(&mut self) -> Result<(Expr, bool), String> {
+        let mut left = self.parse_equality()?;
+        let mut used_and = false;
         while self.consume_operator(&["&&"]) {
-            self.parse_equality()?;
+            used_and = true;
+            let right = self.parse_equality()?;
+            left = binary("&&", left, right);
         }
-        Ok(())
+        Ok((left, used_and))
     }
 
-    fn parse_equality(&mut self) -> Result<(), String> {
-        self.parse_comparison()?;
+    fn parse_equality(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_comparison()?;
         while self.consume_operator(&["==", "!=", "===", "!=="]) {
-            self.parse_comparison()?;
+            let operator = self.last_operator();
+            let right = self.parse_comparison()?;
+            left = binary(&operator, left, right);
         }
-        Ok(())
+        Ok(left)
     }
 
-    fn parse_comparison(&mut self) -> Result<(), String> {
-        self.parse_additive()?;
+    fn parse_comparison(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_additive()?;
         while self.consume_operator(&["<", "<=", ">", ">="]) {
-            self.parse_additive()?;
+            let operator = self.last_operator();
+            let right = self.parse_additive()?;
+            left = binary(&operator, left, right);
         }
-        Ok(())
+        Ok(left)
     }
 
-    fn parse_additive(&mut self) -> Result<(), String> {
-        self.parse_multiplicative()?;
+    fn parse_additive(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_multiplicative()?;
         while self.consume_operator(&["+", "-"]) {
-            self.parse_multiplicative()?;
+            let operator = self.last_operator();
+            let right = self.parse_multiplicative()?;
+            left = binary(&operator, left, right);
         }
-        Ok(())
+        Ok(left)
     }
 
-    fn parse_multiplicative(&mut self) -> Result<(), String> {
-        self.parse_unary()?;
+    fn parse_multiplicative(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_unary()?;
         while self.consume_operator(&["*", "/", "%"]) {
-            self.parse_unary()?;
+            let operator = self.last_operator();
+            let right = self.parse_unary()?;
+            left = binary(&operator, left, right);
         }
-        Ok(())
+        Ok(left)
     }
 
-    fn parse_unary(&mut self) -> Result<(), String> {
-        if self.consume_operator(&["!", "+", "-"]) {
-            return self.parse_unary();
+    fn parse_unary(&mut self) -> Result<Expr, String> {
+        if let Some(Token::Operator(operator)) = self.peek_token().cloned()
+            && matches!(operator.as_str(), "!" | "+" | "-")
+        {
+            let start = self.tokens[self.position].start;
+            self.position += 1;
+            let operand = self.parse_unary()?;
+            let end = operand.end;
+            return Ok(Expr {
+                kind: ExprKind::Unary(operator, Box::new(operand)),
+                start,
+                end,
+                parenthesized: false,
+            });
         }
         self.parse_primary()
     }
 
-    fn parse_primary(&mut self) -> Result<(), String> {
-        let token = self.tokens.get(self.position).cloned();
-        match token {
+    fn parse_primary(&mut self) -> Result<Expr, String> {
+        let spanned = self.tokens.get(self.position);
+        let start = spanned.map_or(0, |spanned| spanned.start);
+        let end = spanned.map_or(0, |spanned| spanned.end);
+        let expr = match spanned.map(|spanned| spanned.token.clone()) {
             Some(Token::Path(path)) => {
                 self.position += 1;
-                if !self.dependencies.contains(&path) {
-                    self.dependencies.push(path);
+                if matches!(self.peek_token(), Some(Token::OptionalChain)) {
+                    let mut full = path;
+                    let mut guards = Vec::new();
+                    while self.consume(&Token::OptionalChain) {
+                        guards.push(full.clone());
+                        let segment = match self.peek_token() {
+                            Some(Token::Path(segment)) => segment.clone(),
+                            _ => {
+                                return Err(
+                                    "expected a property path after ?. in template expression"
+                                        .to_string(),
+                                );
+                            }
+                        };
+                        full = format!("{full}.{segment}");
+                        self.position += 1;
+                    }
+                    let end = self.last_end();
+                    self.add_dependency(&full);
+                    Expr {
+                        kind: ExprKind::OptionalPath { path: full, guards },
+                        start,
+                        end,
+                        parenthesized: false,
+                    }
+                } else {
+                    self.add_dependency(&path);
+                    Expr {
+                        kind: ExprKind::Path(path),
+                        start,
+                        end,
+                        parenthesized: false,
+                    }
                 }
-                Ok(())
             }
-            Some(Token::Literal) => {
+            Some(Token::Literal(text)) => {
                 self.position += 1;
-                Ok(())
+                Expr {
+                    kind: ExprKind::Literal(text),
+                    start,
+                    end,
+                    parenthesized: false,
+                }
             }
             Some(Token::LeftParen) => {
                 self.position += 1;
-                self.parse_conditional()?;
-                self.expect(Token::RightParen)
+                let mut inner = self.parse_conditional()?;
+                self.expect(Token::RightParen)?;
+                inner.start = start;
+                inner.end = self.last_end();
+                inner.parenthesized = true;
+                inner
             }
-            other => Err(format!(
-                "expected a value in template expression, found {other:?}"
-            )),
+            other => {
+                return Err(format!(
+                    "expected a value in template expression, found {other:?}"
+                ));
+            }
+        };
+        if matches!(self.peek_token(), Some(Token::OptionalChain)) {
+            return Err(
+                "optional chaining is only supported on property paths in the MVP".to_string(),
+            );
+        }
+        Ok(expr)
+    }
+
+    fn last_operator(&self) -> String {
+        match &self.tokens[self.position - 1].token {
+            Token::Operator(operator) => operator.clone(),
+            _ => unreachable!("consumed token must be an operator"),
         }
     }
 
     fn consume(&mut self, expected: &Token) -> bool {
-        if self.tokens.get(self.position) == Some(expected) {
+        if self.peek_token() == Some(expected) {
             self.position += 1;
             true
         } else {
@@ -317,7 +547,7 @@ impl Parser {
     }
 
     fn consume_operator(&mut self, expected: &[&str]) -> bool {
-        let Some(Token::Operator(operator)) = self.tokens.get(self.position) else {
+        let Some(Token::Operator(operator)) = self.peek_token() else {
             return false;
         };
         if expected.contains(&operator.as_str()) {
@@ -335,6 +565,108 @@ impl Parser {
             Err(format!("expected {expected:?} in template expression"))
         }
     }
+}
+
+fn binary(operator: &str, left: Expr, right: Expr) -> Expr {
+    let start = left.start;
+    let end = right.end;
+    Expr {
+        kind: ExprKind::Binary(operator.to_string(), Box::new(left), Box::new(right)),
+        start,
+        end,
+        parenthesized: false,
+    }
+}
+
+fn contains_special(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::OptionalPath { .. } => true,
+        ExprKind::Binary(operator, left, right) => {
+            operator == "??" || contains_special(left) || contains_special(right)
+        }
+        ExprKind::Unary(_, operand) => contains_special(operand),
+        ExprKind::Conditional(condition, then_branch, else_branch) => {
+            contains_special(condition)
+                || contains_special(then_branch)
+                || contains_special(else_branch)
+        }
+        ExprKind::Path(_) | ExprKind::Literal(_) => false,
+    }
+}
+
+/// Lower an expression to WXML-supported syntax. Subtrees without `?.`/`??`
+/// are re-emitted verbatim from the source so existing output stays
+/// byte-identical; subtrees with them become guarded ternaries, because WXML
+/// itself does not support optional chaining or nullish coalescing.
+fn lower(expr: &Expr, source: &[char]) -> (String, bool) {
+    if !contains_special(expr) {
+        let text: String = source[expr.start..expr.end].iter().collect();
+        let atomic = expr.parenthesized || !matches!(expr.kind, ExprKind::Conditional(..));
+        return (text.trim().to_string(), atomic);
+    }
+    match &expr.kind {
+        ExprKind::Path(path) => (path.clone(), true),
+        ExprKind::Literal(text) => (text.clone(), true),
+        ExprKind::Unary(operator, operand) => {
+            let (value, atomic) = lower(operand, source);
+            (format!("{operator}{}", embed(value, atomic)), true)
+        }
+        ExprKind::Binary(operator, left, right) if operator == "??" => {
+            let (left_value, left_atomic) = lower(left, source);
+            let (right_value, right_atomic) = lower(right, source);
+            let left_value = embed(left_value, left_atomic);
+            (
+                format!(
+                    "(({left_value} === null || {left_value} === undefined) ? {} : {left_value})",
+                    embed(right_value, right_atomic)
+                ),
+                true,
+            )
+        }
+        ExprKind::Binary(operator, left, right) => {
+            let (left_value, left_atomic) = lower(left, source);
+            let (right_value, right_atomic) = lower(right, source);
+            (
+                format!(
+                    "{} {operator} {}",
+                    embed(left_value, left_atomic),
+                    embed(right_value, right_atomic)
+                ),
+                false,
+            )
+        }
+        ExprKind::Conditional(condition, then_branch, else_branch) => {
+            let (condition, condition_atomic) = lower(condition, source);
+            let (then_branch, then_atomic) = lower(then_branch, source);
+            let (else_branch, else_atomic) = lower(else_branch, source);
+            (
+                format!(
+                    "{} ? {} : {}",
+                    embed(condition, condition_atomic),
+                    embed(then_branch, then_atomic),
+                    embed(else_branch, else_atomic)
+                ),
+                false,
+            )
+        }
+        ExprKind::OptionalPath { path, guards } => {
+            let mut value = path.clone();
+            for (index, guard) in guards.iter().rev().enumerate() {
+                let branch = if index == 0 {
+                    value
+                } else {
+                    format!("({value})")
+                };
+                value =
+                    format!("({guard} === null || {guard} === undefined) ? undefined : {branch}");
+            }
+            (format!("({value})"), true)
+        }
+    }
+}
+
+fn embed(value: String, atomic: bool) -> String {
+    if atomic { value } else { format!("({value})") }
 }
 
 fn split_top_level(value: &str, delimiter: char) -> Result<Vec<&str>, String> {
@@ -450,6 +782,10 @@ fn validate_path(value: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn analyze_expression(expression: &str) -> Result<Vec<String>, String> {
+        compile_expression(expression).map(|compiled| compiled.dependencies)
+    }
+
     #[test]
     fn analyzes_restricted_expressions() {
         assert_eq!(
@@ -474,5 +810,136 @@ mod tests {
             "color: {{color}}; font-size: {{size + 'rpx'}};"
         );
         assert_eq!(style.dependencies, vec!["color", "size"]);
+    }
+
+    #[test]
+    fn analyzes_optional_chain_and_nullish_coalescing() {
+        // Regression cases from the bug report:
+        // <view>{{ user?.profile?.name ?? '匿名' }}</view>
+        assert_eq!(analyze_expression("user?.name").unwrap(), vec!["user.name"]);
+        assert_eq!(analyze_expression("user ?? '匿名'").unwrap(), vec!["user"]);
+        assert_eq!(
+            analyze_expression("user?.profile?.name ?? '匿名'").unwrap(),
+            vec!["user.profile.name"]
+        );
+        assert_eq!(
+            analyze_expression("user.profile?.name").unwrap(),
+            vec!["user.profile.name"]
+        );
+        assert_eq!(
+            analyze_expression("user?.profile.name").unwrap(),
+            vec!["user.profile.name"]
+        );
+
+        // Controls: previously supported syntax must keep working.
+        assert_eq!(
+            analyze_expression("user.profile.name").unwrap(),
+            vec!["user.profile.name"]
+        );
+        assert_eq!(analyze_expression("user || '匿名'").unwrap(), vec!["user"]);
+        assert_eq!(
+            analyze_expression("user ? user.name : '匿名'").unwrap(),
+            vec!["user", "user.name"]
+        );
+    }
+
+    #[test]
+    fn lowers_optional_chain_and_nullish_to_guarded_ternaries() {
+        let compiled = compile_expression("user?.name").unwrap();
+        assert_eq!(
+            compiled.value,
+            "((user === null || user === undefined) ? undefined : user.name)"
+        );
+        assert!(compiled.atomic);
+
+        let compiled = compile_expression("user ?? '匿名'").unwrap();
+        assert_eq!(
+            compiled.value,
+            "((user === null || user === undefined) ? '匿名' : user)"
+        );
+
+        let chain = "((user === null || user === undefined) ? undefined : \
+                     ((user.profile === null || user.profile === undefined) ? undefined : user.profile.name))";
+        let compiled = compile_expression("user?.profile?.name ?? '匿名'").unwrap();
+        assert_eq!(
+            compiled.value,
+            format!("(({chain} === null || {chain} === undefined) ? '匿名' : {chain})")
+        );
+        assert_eq!(compiled.dependencies, vec!["user.profile.name"]);
+
+        // Subtrees without the new operators stay verbatim.
+        let compiled = compile_expression("count * 2 + 1").unwrap();
+        assert_eq!(compiled.value, "count * 2 + 1");
+        let compiled = compile_expression("count > 0 ? count : 0").unwrap();
+        assert_eq!(compiled.value, "count > 0 ? count : 0");
+    }
+
+    #[test]
+    fn keeps_ternary_before_decimal_disambiguation() {
+        // `? .5` must stay a ternary with a decimal literal, not optional
+        // chaining, matching JavaScript's `?.` digit rule.
+        let compiled = compile_expression("flag ? .5 : 1").unwrap();
+        assert_eq!(compiled.value, "flag ? .5 : 1");
+        let compiled = compile_expression("flag ?.5 : 1").unwrap();
+        assert_eq!(compiled.value, "flag ?.5 : 1");
+        assert!(compile_expression("user?.").is_err());
+        assert!(compile_expression("user?.5").is_err());
+    }
+
+    #[test]
+    fn rejects_unparenthesized_nullish_mixing_like_javascript() {
+        for expression in ["a ?? b || c", "a || b ?? c", "a && b ?? c", "a ?? b && c"] {
+            assert!(
+                compile_expression(expression).is_err(),
+                "{expression:?} should be rejected"
+            );
+        }
+        assert!(compile_expression("(a ?? b) || c").is_ok());
+        assert!(compile_expression("a ?? (b || c)").is_ok());
+        assert!(compile_expression("(a && b) ?? c").is_ok());
+        assert!(compile_expression("a ?? (b && c)").is_ok());
+        assert!(compile_expression("a ?? b ? c : d").is_ok());
+
+        let compiled = compile_expression("(a ?? b) || c").unwrap();
+        assert_eq!(
+            compiled.value,
+            "((a === null || a === undefined) ? b : a) || c"
+        );
+        let compiled = compile_expression("a ?? (b || c)").unwrap();
+        assert_eq!(
+            compiled.value,
+            "((a === null || a === undefined) ? (b || c) : a)"
+        );
+    }
+
+    #[test]
+    fn rejects_optional_chaining_on_non_path_bases() {
+        assert!(compile_expression("(a || b)?.c").is_err());
+        assert!(compile_expression("?.a").is_err());
+        assert!(compile_expression("'x'?.y").is_err());
+    }
+
+    #[test]
+    fn lowers_new_operators_inside_class_and_style_objects() {
+        let class = compile_class_binding("{ active: user?.profile?.name ?? fallback }").unwrap();
+        let chain = "((user === null || user === undefined) ? undefined : \
+                     ((user.profile === null || user.profile === undefined) ? undefined : user.profile.name))";
+        assert_eq!(
+            class.value,
+            format!(
+                "{{{{(({chain} === null || {chain} === undefined) ? fallback : {chain}) ? 'active' : ''}}}}"
+            )
+        );
+        assert_eq!(class.dependencies, vec!["user.profile.name", "fallback"]);
+
+        let style = compile_style_binding("{ color: theme?.color ?? 'red' }").unwrap();
+        let theme_chain = "((theme === null || theme === undefined) ? undefined : theme.color)";
+        assert_eq!(
+            style.value,
+            format!(
+                "color: {{{{(({theme_chain} === null || {theme_chain} === undefined) ? 'red' : {theme_chain})}}}};"
+            )
+        );
+        assert_eq!(style.dependencies, vec!["theme.color"]);
     }
 }
